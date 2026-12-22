@@ -131,7 +131,12 @@ private val Destinations = listOf(
 )
 
 private fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val auth = Firebase.auth
+    val auth = runCatching { Firebase.auth }.getOrNull()
+    if (auth == null) {
+        trySend(null)
+        close()
+        return@callbackFlow
+    }
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         trySend(firebaseAuth.currentUser)
     }
