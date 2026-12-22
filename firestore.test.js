@@ -147,6 +147,14 @@ test("Owner can CRUD valid medications and intake logs mirroring Kotlin payloads
     aliceDb.collection("users").doc(ALICE_UID).collection("medications").get()
   );
 
+  // Allow valid partial update (including switching to CONTINUOUS without durationDays/endDateIso)
+  await assertSucceeds(
+    medRef.update({
+      durationType: "CONTINUOUS",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
   // Reject future timestamp
   await assertFails(
     medRef.update({

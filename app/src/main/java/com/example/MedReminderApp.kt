@@ -1,12 +1,14 @@
 package com.example
 
 import android.app.Application
+import android.util.Log
 import com.example.alarm.AlarmScheduler
 import com.example.alarm.NotificationHelper
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.AppDatabase
 import com.example.data.preferences.SettingsRepository
 import com.example.data.repository.MedicationRepository
+import com.example.util.StartupCrashLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +32,8 @@ class MedReminderApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        StartupCrashLog.install(this)
+
         database = AppDatabase.getInstance(this)
         medicationRepository = MedicationRepository(
             medicationDao = database.medicationDao(),
@@ -38,12 +42,20 @@ class MedReminderApp : Application() {
         settingsRepository = SettingsRepository(this)
         alarmScheduler = AlarmScheduler(this)
 
-        NotificationHelper.createChannels(this)
+        runCatching {
+            NotificationHelper.createChannels(this)
+        }.onFailure { error ->
+            Log.e("SaugeStartup", "Failed to create notification channels", error)
+        }
 
-        // Ensure alarms are consistent on every cold start
+        // Ensure alarms are consistent on every cold start without ever crashing the app
         appScope.launch {
-            val active = medicationRepository.getActiveMedicationsOnce()
-            alarmScheduler.rescheduleAll(active)
+            runCatching {
+                val active = medicationRepository.getActiveMedicationsOnce()
+                alarmScheduler.rescheduleAll(active)
+            }.onFailure { error ->
+                Log.e("SaugeStartup", "Failed to reschedule alarms on cold start", error)
+            }
         }
     }
 }

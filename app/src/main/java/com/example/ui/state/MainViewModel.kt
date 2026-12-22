@@ -10,6 +10,7 @@ import com.example.alarm.ReminderReliability
 import com.example.auth.performSignOut
 import com.example.data.cloud.UserProfileCloud
 import com.example.data.cloud.friendlyFirebaseErrorFr
+import com.example.data.cloud.isOfflineFirestoreError
 import com.example.data.local.entity.MedicationEntity
 import com.example.data.model.AppDate
 import com.example.data.model.AppSettings
@@ -194,16 +195,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val settingsLoaded: StateFlow<Boolean> = settingsRepo.settingsFlow
         .map { true }
+        .catch { emit(true) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
+        .catch { emit(AppSettings()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
     val allMedications: StateFlow<List<MedicationWithSchedules>> = medRepo.allMedications
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val todayDoses: StateFlow<List<ScheduledDoseUi>> = _todayDate
         .flatMapLatest { medRepo.observeDosesForDate(it) }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Read-only last 7 days doses (today inclusive) for the 4th swipeable Home page */
@@ -212,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val flows = (0..6).map { offset -> medRepo.observeDosesForDate(today.addDays(-offset)) }
             combine(flows) { arrays -> arrays.flatMap { it } }
         }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Read-only current calendar week doses (Monday..Sunday) for the Historique Semaine view */
@@ -221,10 +227,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val flows = (0..6).map { offset -> medRepo.observeDosesForDate(monday.addDays(offset)) }
             combine(flows) { arrays -> arrays.flatMap { it } }
         }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val monthAdherence: StateFlow<Map<String, DayAdherenceSummary>> = _historyMonth
         .flatMapLatest { medRepo.observeMonthAdherence(it) }
+        .catch { emit(emptyMap()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     /** Read-only 12-month adherence summary for the Historique Année view */
@@ -246,10 +254,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             combine(flows) { it.toList() }
         }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val selectedDayDoses: StateFlow<List<ScheduledDoseUi>> = _historySelectedDate
         .flatMapLatest { medRepo.observeDosesForDate(it) }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Next planned medication occurrence (across future days) for the "Tout est à jour" hero state */
@@ -292,27 +302,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _todayDate.value = AppDate.today()
         _reliability.value = ReminderReliability.checkStatus(app)
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val active = medRepo.getActiveMedicationsOnce()
-            active.forEach { item ->
-                val next = alarmScheduler.computeNextOccurrence(item.medication, item.sortedTimes, now)
-                // Close any scheduled dose older than the most recent occurrence
-                val prev = alarmScheduler.computePreviousOccurrence(item.medication, item.sortedTimes, now)
-                if (prev != null) {
-                    com.example.alarm.AlarmReceiver.closePreviousUnhandledDoses(
-                        context = app,
-                        app = app,
-                        item = item,
-                        beforeMillis = prev.first,
-                        excludeDateIso = prev.second,
-                        excludeTime = prev.third
-                    )
-                    // If the most recent occurrence is already superseded (> 24h old), mark MISSED
-                    val isOldWithoutNext = next == null && (now - prev.first) > com.example.alarm.AlarmScheduler.REBOOT_NUDGE_WINDOW_MILLIS
-                    if (isOldWithoutNext) {
-                        alarmScheduler.cancelAllPendingForDose(item.medication.id, prev.second, prev.third)
-                        NotificationHelper.cancelDoseNotification(app, item.medication.id, prev.second, prev.third)
-                        medRepo.markMissedIfUnhandled(item.medication.id, prev.second, prev.third)
+            runCatching {
+                val now = System.currentTimeMillis()
+                val active = medRepo.getActiveMedicationsOnce()
+                active.forEach { item ->
+                    val next = alarmScheduler.computeNextOccurrence(item.medication, item.sortedTimes, now)
+                    // Close any scheduled dose older than the most recent occurrence
+                    val prev = alarmScheduler.computePreviousOccurrence(item.medication, item.sortedTimes, now)
+                    if (prev != null) {
+                        com.example.alarm.AlarmReceiver.closePreviousUnhandledDoses(
+                            context = app,
+                            app = app,
+                            item = item,
+                            beforeMillis = prev.first,
+                            excludeDateIso = prev.second,
+                            excludeTime = prev.third
+                        )
+                        // If the most recent occurrence is already superseded (> 24h old), mark MISSED
+                        val isOldWithoutNext = next == null && (now - prev.first) > com.example.alarm.AlarmScheduler.REBOOT_NUDGE_WINDOW_MILLIS
+                        if (isOldWithoutNext) {
+                            alarmScheduler.cancelAllPendingForDose(item.medication.id, prev.second, prev.third)
+                            NotificationHelper.cancelDoseNotification(app, item.medication.id, prev.second, prev.third)
+                            medRepo.markMissedIfUnhandled(item.medication.id, prev.second, prev.third)
+                        }
                     }
                 }
             }
@@ -547,8 +559,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             medRepo.deleteMedication(id)
             com.example.util.MedicationPhotoHelper.deletePhotoFile(existing?.medication?.photoPath)
             val syncId = existing?.medication?.syncId.orEmpty()
-            if (syncId.isNotBlank() && runCatching { cloudSyncRepo.currentUserIdOrNull() }.getOrNull() != null) {
-                runCatching { cloudSyncRepo.deleteMedicationRemote(syncId) }
+            val repo = runCatching { cloudSyncRepo }.getOrNull()
+            if (syncId.isNotBlank() && repo?.currentUserIdOrNull() != null) {
+                val res = repo.deleteMedicationRemote(syncId)
+                handleCloudResult(res, notifyOnError = false)
             }
             _feedbackMessage.value = "Médicament supprimé"
         }
@@ -623,6 +637,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onUserAuthenticated(firstName: String = "", lastName: String = "", isSignUp: Boolean = false) {
         val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
+        val repo = runCatching { cloudSyncRepo }.getOrNull() ?: run {
+            _syncStatus.value = SyncStatus.OFFLINE
+            return
+        }
         val uid = user.uid
         val needsFullSetup = activeCloudUid != uid || profileObserverJob?.isActive != true
         activeCloudUid = uid
@@ -630,10 +648,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (needsFullSetup) {
             profileObserverJob?.cancel()
             profileObserverJob = viewModelScope.launch {
-                cloudSyncRepo.observeUserProfile(uid)
+                repo.observeUserProfile(uid)
                     .catch { error ->
                         if (error is CancellationException) throw error
-                        _syncStatus.value = SyncStatus.OFFLINE
+                        _syncStatus.value = if (isOfflineFirestoreError(error)) {
+                            SyncStatus.OFFLINE
+                        } else {
+                            SyncStatus.ERROR
+                        }
                     }
                     .collect { profile ->
                         _userProfile.value = profile
@@ -642,24 +664,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            val existingProfile = cloudSyncRepo.getUserProfileOnce(uid).getOrNull()
+            val existingProfile = repo.getUserProfileOnce(uid).getOrNull()
             val email = user.email.orEmpty()
             val displayParts = user.displayName.orEmpty().trim().split(" ", limit = 2)
             val fallbackFirst = displayParts.getOrNull(0).orEmpty()
             val fallbackLast = displayParts.getOrNull(1).orEmpty()
 
-            if (isSignUp && (firstName.isNotBlank() || lastName.isNotBlank())) {
-                cloudSyncRepo.upsertUserProfile(
+            val profileResult = if (isSignUp && (firstName.isNotBlank() || lastName.isNotBlank())) {
+                repo.upsertUserProfile(
                     firstName = firstName.ifBlank { fallbackFirst },
                     lastName = lastName.ifBlank { fallbackLast },
                     email = email
                 )
             } else if (existingProfile == null) {
-                cloudSyncRepo.upsertUserProfile(
+                repo.upsertUserProfile(
                     firstName = fallbackFirst,
                     lastName = fallbackLast,
                     email = email
                 )
+            } else {
+                Result.success(Unit)
+            }
+            if (profileResult.isFailure) {
+                val err = profileResult.exceptionOrNull()
+                if (err != null && !isOfflineFirestoreError(err)) {
+                    _syncStatus.value = SyncStatus.ERROR
+                    _feedbackMessage.value = friendlyFirebaseErrorFr(err)
+                }
             }
             if (needsFullSetup || _syncStatus.value != SyncStatus.SYNCED) {
                 syncNow()
@@ -668,16 +699,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncNow() {
-        val uid = runCatching { cloudSyncRepo.currentUserIdOrNull() }.getOrNull() ?: return
+        val repo = runCatching { cloudSyncRepo }.getOrNull() ?: run {
+            _syncStatus.value = SyncStatus.ERROR
+            return
+        }
+        val uid = repo.currentUserIdOrNull() ?: return
         if (_syncStatus.value == SyncStatus.SYNCING) return
         viewModelScope.launch {
             _syncStatus.value = SyncStatus.SYNCING
-            val result = cloudSyncRepo.syncAndMigrate(uid, medRepo, alarmScheduler)
+            val result = repo.syncAndMigrate(uid, medRepo, alarmScheduler)
             if (result.isSuccess) {
                 _syncStatus.value = SyncStatus.SYNCED
             } else {
                 val err = result.exceptionOrNull()
-                _syncStatus.value = SyncStatus.OFFLINE
+                _syncStatus.value = if (isOfflineFirestoreError(err)) {
+                    SyncStatus.OFFLINE
+                } else {
+                    SyncStatus.ERROR
+                }
                 if (err != null) {
                     _feedbackMessage.value = friendlyFirebaseErrorFr(err)
                 }
@@ -685,7 +724,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun signOut(credentialManager: CredentialManager, onComplete: () -> Unit = {}) {
+    fun signOut(credentialManager: CredentialManager?, onComplete: () -> Unit = {}) {
         if (_isAccountBusy.value) return
         viewModelScope.launch {
             _isAccountBusy.value = true
@@ -704,7 +743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteAccount(credentialManager: CredentialManager, onComplete: () -> Unit = {}) {
+    fun deleteAccount(credentialManager: CredentialManager?, onComplete: () -> Unit = {}) {
         if (_isAccountBusy.value) return
         val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
         val uid = user.uid
@@ -762,12 +801,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun handleCloudResult(result: Result<Unit>, notifyOnError: Boolean) {
+        if (result.isSuccess) {
+            _syncStatus.value = SyncStatus.SYNCED
+        } else {
+            val err = result.exceptionOrNull()
+            _syncStatus.value = if (isOfflineFirestoreError(err)) {
+                SyncStatus.OFFLINE
+            } else {
+                SyncStatus.ERROR
+            }
+            if (notifyOnError && err != null && !isOfflineFirestoreError(err)) {
+                _feedbackMessage.value = friendlyFirebaseErrorFr(err)
+            }
+        }
+    }
+
     private fun mirrorMedicationToCloud(item: MedicationWithSchedules) {
-        if (runCatching { cloudSyncRepo.currentUserIdOrNull() }.getOrNull() == null) return
+        val repo = runCatching { cloudSyncRepo }.getOrNull() ?: return
+        if (repo.currentUserIdOrNull() == null) return
         viewModelScope.launch {
             val syncId = item.medication.syncId.ifBlank { medRepo.ensureSyncId(item.medication.id) }
             val updated = item.copy(medication = item.medication.copy(syncId = syncId))
-            runCatching { cloudSyncRepo.pushMedication(updated) }
+            val result = repo.pushMedication(updated)
+            handleCloudResult(result, notifyOnError = true)
         }
     }
 
@@ -777,16 +834,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleTime: String,
         status: IntakeStatus
     ) {
-        if (runCatching { cloudSyncRepo.currentUserIdOrNull() }.getOrNull() == null) return
+        val repo = runCatching { cloudSyncRepo }.getOrNull() ?: return
+        if (repo.currentUserIdOrNull() == null) return
         viewModelScope.launch {
             val syncId = medRepo.ensureSyncId(medicationId)
-            if (status == IntakeStatus.PENDING) {
-                runCatching { cloudSyncRepo.deleteIntakeLogRemote(syncId, dateIso, scheduleTime) }
+            val result = if (status == IntakeStatus.PENDING) {
+                repo.deleteIntakeLogRemote(syncId, dateIso, scheduleTime)
             } else {
-                runCatching {
-                    cloudSyncRepo.pushIntakeLog(syncId, dateIso, scheduleTime, status, System.currentTimeMillis())
-                }
+                repo.pushIntakeLog(syncId, dateIso, scheduleTime, status, System.currentTimeMillis())
             }
+            handleCloudResult(result, notifyOnError = false)
         }
     }
 

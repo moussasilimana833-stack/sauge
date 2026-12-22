@@ -56,9 +56,11 @@ object NotificationHelper {
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val desc = context.getString(R.string.notif_channel_desc)
-        val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val defaultSoundUri = runCatching {
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        }.getOrNull()
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -123,7 +125,9 @@ object NotificationHelper {
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
 
-        manager.createNotificationChannels(listOf(sv, s, v, silent, groupSummary))
+        runCatching {
+            manager.createNotificationChannels(listOf(sv, s, v, silent, groupSummary))
+        }
     }
 
     fun channelIdFor(settings: AppSettings): String {

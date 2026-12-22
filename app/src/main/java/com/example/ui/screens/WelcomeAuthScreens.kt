@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import com.example.auth.isFirebaseAvailable
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.sendPasswordResetEmail
 import com.example.auth.signInWithEmailPassword
@@ -210,7 +211,10 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val firebaseReady = remember(context) { isFirebaseAvailable(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
     val primary = MaterialTheme.colorScheme.primary
     val sauge = LocalSaugeColors.current
 
@@ -278,7 +282,8 @@ fun AuthScreen(
                     isEmailLoading = false
                     errorMessage = msg
                     onAuthFailed()
-                }
+                },
+                context = context
             )
         } else {
             com.example.auth.signInWithEmailPassword(
@@ -293,7 +298,8 @@ fun AuthScreen(
                     isEmailLoading = false
                     errorMessage = msg
                     onAuthFailed()
-                }
+                },
+                context = context
             )
         }
     }
@@ -384,6 +390,21 @@ fun AuthScreen(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (!firebaseReady) {
+                            Surface(
+                                color = sauge.missedContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Firebase n'est pas configuré dans cet APK (google-services.json manquant lors du build GitHub). Ajoutez google-services.json puis régénérez l'APK.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = sauge.missed,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+
                         val fieldColors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
@@ -543,14 +564,14 @@ fun AuthScreen(
                             }
                         }
 
-                        if (errorMessage != null) {
+                        errorMessage?.let { msg ->
                             Surface(
                                 color = sauge.missedContainer,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = errorMessage!!,
+                                    text = msg,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = sauge.missed,
                                     modifier = Modifier.padding(12.dp)
@@ -558,14 +579,14 @@ fun AuthScreen(
                             }
                         }
 
-                        if (infoMessage != null) {
+                        infoMessage?.let { msg ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = infoMessage!!,
+                                    text = msg,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = primary,
                                     modifier = Modifier.padding(12.dp)
@@ -770,9 +791,9 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .testTag("reset_password_email_input")
                     )
-                    if (resetError != null) {
+                    resetError?.let { msg ->
                         Text(
-                            text = resetError!!,
+                            text = msg,
                             style = MaterialTheme.typography.bodySmall,
                             color = sauge.missed
                         )
@@ -800,7 +821,8 @@ fun AuthScreen(
                             onError = { msg ->
                                 isResetLoading = false
                                 resetError = msg
-                            }
+                            },
+                            context = context
                         )
                     },
                     enabled = !isResetLoading,

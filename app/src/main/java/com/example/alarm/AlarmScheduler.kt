@@ -205,7 +205,7 @@ class AlarmScheduler(private val context: Context) {
     private fun scheduleAlarmClockSafely(triggerMillis: Long, pendingIntent: PendingIntent) {
         val manager = alarmManager ?: return
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            manager.canScheduleExactAlarms()
+            runCatching { manager.canScheduleExactAlarms() }.getOrDefault(false)
         } else {
             true
         }
@@ -231,12 +231,14 @@ class AlarmScheduler(private val context: Context) {
                     pendingIntent
                 )
             }
-        } catch (_: SecurityException) {
-            manager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent
-            )
+        } catch (_: Exception) {
+            runCatching {
+                manager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerMillis,
+                    pendingIntent
+                )
+            }
         }
     }
 

@@ -148,14 +148,64 @@ private fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 @Composable
 fun AppRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
     val currentUser by remember { authStateFlow() }
         .collectAsStateWithLifecycle(initialValue = runCatching { Firebase.auth.currentUser }.getOrNull())
+
+    var lastCrashTrace by remember(context) {
+        mutableStateOf(com.example.util.StartupCrashLog.getLastCrash(context))
+    }
+
+    lastCrashTrace?.let { trace ->
+        AlertDialog(
+            onDismissRequest = {
+                com.example.util.StartupCrashLog.clearLastCrash(context)
+                lastCrashTrace = null
+            },
+            title = { Text("Rapport d'erreur détecté") },
+            text = {
+                Text(
+                    text = trace.lines().take(6).joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        runCatching {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Sauge crash log", trace))
+                        }
+                        com.example.util.StartupCrashLog.clearLastCrash(context)
+                        lastCrashTrace = null
+                    }
+                ) {
+                    Text("Copier et fermer")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        com.example.util.StartupCrashLog.clearLastCrash(context)
+                        lastCrashTrace = null
+                    }
+                ) {
+                    Text("Fermer")
+                }
+            }
+        )
+    }
 
     var authStep by remember { mutableStateOf("welcome") }
     var pendingAuthMeta by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
 
-    if (currentUser == null) {
+    val user = currentUser
+    if (user == null) {
         when (authStep) {
             "signup" -> AuthScreen(
                 isSignUpMode = true,
@@ -189,7 +239,6 @@ fun AppRoot(viewModel: MainViewModel) {
         return
     }
 
-    val user = currentUser!!
     androidx.compose.runtime.key(user.uid) {
         AuthenticatedAppRoot(
             user = user,
@@ -205,7 +254,7 @@ fun AppRoot(viewModel: MainViewModel) {
 @Composable
 private fun AuthenticatedAppRoot(
     user: FirebaseUser,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     pendingAuthMeta: Triple<String, String, Boolean>?,
     onClearPendingAuthMeta: () -> Unit,
     onResetAuthFlow: () -> Unit,

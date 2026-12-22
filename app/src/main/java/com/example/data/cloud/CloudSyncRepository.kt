@@ -7,15 +7,18 @@ import com.example.data.model.AppTime
 import com.example.data.model.IntakeStatus
 import com.example.data.model.MedicationWithSchedules
 import com.example.data.repository.MedicationRepository
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 class CloudSyncRepository(
     private val db: FirebaseFirestore,
@@ -43,6 +47,29 @@ class CloudSyncRepository(
     private fun userDoc(uid: String) = db.collection("users").document(uid)
     private fun medsCol(uid: String) = userDoc(uid).collection("medications")
     private fun logsCol(uid: String) = userDoc(uid).collection("intake_logs")
+
+    /**
+     * Checks local cache first (instant, works offline), then server with a short timeout.
+     * Returns null when offline and not yet cached.
+     */
+    private suspend fun documentExistsSafe(docRef: DocumentReference): Boolean? {
+        val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+        if (cached != null && cached.exists()) return true
+        val server = withTimeoutOrNull(3500L) {
+            runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+        }
+        return server?.exists()
+    }
+
+    /**
+     * Waits briefly for server ACK so online errors (PERMISSION_DENIED, INVALID_ARGUMENT)
+     * surface immediately, while offline writes remain queued in persistent disk cache without hanging.
+     */
+    private suspend fun awaitWriteOrQueueOffline(task: Task<Void>) {
+        withTimeoutOrNull(5000L) {
+            task.await()
+        }
+    }
 
     fun observeUserProfile(uid: String): Flow<UserProfileCloud?> = flow {
         if (uid.isBlank()) return@flow
@@ -66,8 +93,10 @@ class CloudSyncRepository(
     suspend fun getUserProfileOnce(uid: String): Result<UserProfileCloud?> {
         val path = "users/$uid"
         return try {
-            val snap = userDoc(uid).get().await()
-            val profile = snap.toObject(UserProfileCloud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val snap = withTimeoutOrNull(4500L) {
+                userDoc(uid).get().await()
+            } ?: runCatching { userDoc(uid).get(Source.CACHE).await() }.getOrNull()
+            val profile = snap?.toObject(UserProfileCloud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             Result.success(profile)
         } catch (e: CancellationException) {
             throw e
@@ -93,27 +122,31 @@ class CloudSyncRepository(
         val cleanEmail = email.trim().take(200)
         return try {
             val docRef = userDoc(uid)
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "firstName" to cleanFirst,
-                        "lastName" to cleanLast,
-                        "email" to cleanEmail,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val exists = documentExistsSafe(docRef) == true
+            if (exists) {
+                awaitWriteOrQueueOffline(
+                    docRef.update(
+                        mapOf(
+                            "firstName" to cleanFirst,
+                            "lastName" to cleanLast,
+                            "email" to cleanEmail,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "firstName" to cleanFirst,
-                        "lastName" to cleanLast,
-                        "email" to cleanEmail,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                awaitWriteOrQueueOffline(
+                    docRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "firstName" to cleanFirst,
+                            "lastName" to cleanLast,
+                            "email" to cleanEmail,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -124,17 +157,20 @@ class CloudSyncRepository(
         }
     }
 
-    suspend fun pushMedication(item: MedicationWithSchedules): Result<Unit> {
+    suspend fun pushMedication(
+        item: MedicationWithSchedules,
+        knownExistsRemotely: Boolean? = null
+    ): Result<Unit> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(Unit)
         val med = item.medication
         val syncId = med.syncId.takeIf { it.isNotBlank() } ?: return Result.success(Unit)
         val path = "users/$uid/medications/$syncId"
         return try {
             val docRef = medsCol(uid).document(syncId)
-            val existing = docRef.get().await()
+            val exists = knownExistsRemotely ?: (documentExistsSafe(docRef) == true)
             val scheduleTimes = item.sortedTimes.map { it.format() }.distinct().take(24)
 
-            if (existing.exists()) {
+            if (exists) {
                 val updatePayload = buildMap<String, Any> {
                     put("name", med.name.trim().take(120).ifEmpty { "Médicament" })
                     put("dosage", med.dosage.trim().take(80))
@@ -145,14 +181,16 @@ class CloudSyncRepository(
                     put("intervalDays", med.intervalDays.coerceIn(1, 365))
                     put("startDateIso", med.startDateIso.take(10))
                     put("durationType", med.durationType.name)
-                    med.durationDays?.coerceIn(1, 3650)?.let { put("durationDays", it) }
-                    med.endDateIso?.takeIf { it.length == 10 }?.let { put("endDateIso", it) }
+                    val durDays = med.durationDays?.coerceIn(1, 3650)
+                    if (durDays != null) put("durationDays", durDays) else put("durationDays", FieldValue.delete())
+                    val endIso = med.endDateIso?.takeIf { it.length == 10 }
+                    if (endIso != null) put("endDateIso", endIso) else put("endDateIso", FieldValue.delete())
                     put("mealInstruction", med.mealInstruction.name)
                     put("active", med.isActive)
                     put("scheduleTimes", scheduleTimes)
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
-                docRef.update(updatePayload).await()
+                awaitWriteOrQueueOffline(docRef.update(updatePayload))
             } else {
                 val createPayload = buildMap<String, Any> {
                     put("userId", uid)
@@ -173,7 +211,7 @@ class CloudSyncRepository(
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
-                docRef.set(createPayload).await()
+                awaitWriteOrQueueOffline(docRef.set(createPayload))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -189,7 +227,7 @@ class CloudSyncRepository(
         if (syncId.isBlank()) return Result.success(Unit)
         val path = "users/$uid/medications/$syncId"
         return try {
-            medsCol(uid).document(syncId).delete().await()
+            awaitWriteOrQueueOffline(medsCol(uid).document(syncId).delete())
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -204,7 +242,8 @@ class CloudSyncRepository(
         scheduledDateIso: String,
         scheduleTime: String,
         status: IntakeStatus,
-        actionTimestampMs: Long
+        actionTimestampMs: Long,
+        knownExistsRemotely: Boolean? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(Unit)
         if (medicationSyncId.isBlank()) return Result.success(Unit)
@@ -212,28 +251,32 @@ class CloudSyncRepository(
         val path = "users/$uid/intake_logs/$docId"
         return try {
             val docRef = logsCol(uid).document(docId)
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "status" to status.name,
-                        "actionTimestampMs" to actionTimestampMs.coerceAtLeast(0L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val exists = knownExistsRemotely ?: (documentExistsSafe(docRef) == true)
+            if (exists) {
+                awaitWriteOrQueueOffline(
+                    docRef.update(
+                        mapOf(
+                            "status" to status.name,
+                            "actionTimestampMs" to actionTimestampMs.coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "medicationSyncId" to medicationSyncId,
-                        "scheduledDateIso" to scheduledDateIso.take(10),
-                        "scheduleTime" to scheduleTime.take(5),
-                        "status" to status.name,
-                        "actionTimestampMs" to actionTimestampMs.coerceAtLeast(0L),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                awaitWriteOrQueueOffline(
+                    docRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "medicationSyncId" to medicationSyncId,
+                            "scheduledDateIso" to scheduledDateIso.take(10),
+                            "scheduleTime" to scheduleTime.take(5),
+                            "status" to status.name,
+                            "actionTimestampMs" to actionTimestampMs.coerceAtLeast(0L),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -254,7 +297,7 @@ class CloudSyncRepository(
         val docId = intakeLogDocId(medicationSyncId, scheduledDateIso, scheduleTime)
         val path = "users/$uid/intake_logs/$docId"
         return try {
-            logsCol(uid).document(docId).delete().await()
+            awaitWriteOrQueueOffline(logsCol(uid).document(docId).delete())
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -320,12 +363,12 @@ class CloudSyncRepository(
                 } else {
                     localIdToSyncId[local.medication.id] = local.medication.syncId
                     if (!remoteMedBySyncId.containsKey(local.medication.syncId)) {
-                        pushMedication(local)
+                        pushMedication(local, knownExistsRemotely = false).getOrThrow()
                     }
                 }
             }
 
-            // 4. Push local intake logs not yet present on cloud
+            // 4. Push local intake logs not yet present or newer than cloud
             val remoteLogsSnap = logsCol(uid).get().await()
             val remoteLogs = remoteLogsSnap.toObjects(
                 IntakeLogCloud::class.java,
@@ -339,7 +382,14 @@ class CloudSyncRepository(
                 val docId = intakeLogDocId(medSyncId, log.scheduledDateIso, log.scheduleTime)
                 val remote = remoteLogMap[docId]
                 if (remote == null || log.actionTimestamp > remote.actionTimestampMs) {
-                    pushIntakeLog(medSyncId, log.scheduledDateIso, log.scheduleTime, log.status, log.actionTimestamp)
+                    pushIntakeLog(
+                        medicationSyncId = medSyncId,
+                        scheduledDateIso = log.scheduledDateIso,
+                        scheduleTime = log.scheduleTime,
+                        status = log.status,
+                        actionTimestampMs = log.actionTimestamp,
+                        knownExistsRemotely = remote != null
+                    ).getOrThrow()
                 }
             }
 
@@ -387,7 +437,7 @@ class CloudSyncRepository(
     }
 
     /**
-     * Pushes all local records before sign-out so nothing is lost when local DB is cleared.
+     * Pushes all local records before sign-out without blocking indefinitely when offline.
      */
     suspend fun pushAllPendingBeforeSignOut(medRepo: MedicationRepository): Result<Unit> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(Unit)
@@ -410,7 +460,9 @@ class CloudSyncRepository(
                 pushIntakeLog(syncId, log.scheduledDateIso, log.scheduleTime, log.status, log.actionTimestamp).getOrThrow()
             }
             // Wait briefly for Firestore pending local writes to reach server when online
-            runCatching { db.waitForPendingWrites().await() }
+            withTimeoutOrNull(4000L) {
+                runCatching { db.waitForPendingWrites().await() }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

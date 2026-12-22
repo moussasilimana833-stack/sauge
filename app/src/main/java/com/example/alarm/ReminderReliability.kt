@@ -12,11 +12,13 @@ import com.example.data.model.ReliabilityStatus
 object ReminderReliability {
 
     fun checkStatus(context: Context): ReliabilityStatus {
-        val notificationsGranted = NotificationHelper.canPostNotifications(context)
+        val notificationsGranted = runCatching {
+            NotificationHelper.canPostNotifications(context)
+        }.getOrDefault(true)
 
         val exactAlarmsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.canScheduleExactAlarms() ?: true
+            runCatching { am?.canScheduleExactAlarms() ?: true }.getOrDefault(true)
         } else {
             true
         }
@@ -34,7 +36,7 @@ object ReminderReliability {
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-        return pm.isIgnoringBatteryOptimizations(context.packageName)
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(true)
     }
 
     fun openNotificationSettings(context: Context) {

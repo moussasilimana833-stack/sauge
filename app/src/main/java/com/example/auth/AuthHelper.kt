@@ -9,6 +9,9 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.cloud.friendlyFirebaseErrorFr
@@ -17,6 +20,8 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
@@ -27,7 +32,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-private fun resolveDefaultWebClientId(context: Context): String? {
+private const val FIREBASE_MISSING_MSG =
+    "La connexion n'est pas encore configurée dans cet APK (fichier google-services.json manquant)."
+
+fun isFirebaseAvailable(context: Context): Boolean {
+    return runCatching {
+        FirebaseApp.getApps(context.applicationContext).isNotEmpty() ||
+            FirebaseApp.initializeApp(context.applicationContext) != null
+    }.getOrDefault(false)
+}
+
+internal fun resolveDefaultWebClientId(context: Context): String? {
     return try {
         val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
         if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
@@ -50,13 +65,21 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
  */
 fun attemptAutoSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    if (!isFirebaseAvailable(context)) {
+        onUnauthenticated()
+        return
+    }
+    if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
         onAuthSuccess()
+        return
+    }
+    val manager = credentialManager ?: run {
+        onUnauthenticated()
         return
     }
     val activity = context.findActivity() ?: run {
@@ -78,7 +101,7 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val cred = manager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -99,12 +122,20 @@ fun attemptAutoSignIn(
  */
 fun onGoogleSignInClicked(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!isFirebaseAvailable(context)) {
+        onAuthError(FIREBASE_MISSING_MSG)
+        return
+    }
+    val manager = credentialManager ?: run {
+        onAuthError("La connexion Google n'est pas disponible sur ce téléphone. Utilisez votre e-mail.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Impossible d'ouvrir la connexion Google sur cet écran.")
         return
@@ -121,7 +152,7 @@ fun onGoogleSignInClicked(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val cred = manager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -134,9 +165,21 @@ fun onGoogleSignInClicked(
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google account available: ${e.message}", e)
-            onAuthError("Aucun compte Google trouvé sur ce téléphone.")
+            onAuthError("Aucun compte Google trouvé sur ce téléphone. Ajoutez un compte Google ou créez un compte avec votre e-mail.")
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e("Auth", "Credential provider config error", e)
+            onAuthError("Services Google Play non disponibles pour la connexion Google sur cet appareil. Utilisez la connexion par e-mail.")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "Credential Manager unsupported on device", e)
+            onAuthError("La connexion Google n'est pas prise en charge sur cet appareil. Utilisez votre e-mail.")
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Credential Manager error: ${e.type} - ${e.message}", e)
+            onAuthError("Impossible d'ouvrir la connexion Google. Vérifiez votre compte Google et internet.")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseException) {
+            Log.e("Auth", "Firebase Google Sign-In failed", e)
+            onAuthError(friendlyFirebaseErrorFr(e))
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError("Connexion impossible. Vérifiez internet et réessayez.")
@@ -155,8 +198,13 @@ fun signUpWithEmailPassword(
     password: String,
     scope: CoroutineScope,
     onSuccess: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    context: Context? = null
 ) {
+    if (context != null && !isFirebaseAvailable(context)) {
+        onError(FIREBASE_MISSING_MSG)
+        return
+    }
     val cleanFirst = firstName.trim()
     val cleanLast = lastName.trim()
     val cleanEmail = email.trim()
@@ -176,6 +224,9 @@ fun signUpWithEmailPassword(
             onSuccess()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IllegalStateException) {
+            Log.e("Auth", "Firebase not initialized during sign-up", e)
+            onError(FIREBASE_MISSING_MSG)
         } catch (e: Exception) {
             Log.e("Auth", "Email sign-up failed", e)
             onError(friendlyFirebaseErrorFr(e))
@@ -191,8 +242,13 @@ fun signInWithEmailPassword(
     password: String,
     scope: CoroutineScope,
     onSuccess: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    context: Context? = null
 ) {
+    if (context != null && !isFirebaseAvailable(context)) {
+        onError(FIREBASE_MISSING_MSG)
+        return
+    }
     val cleanEmail = email.trim()
     scope.launch {
         try {
@@ -200,6 +256,9 @@ fun signInWithEmailPassword(
             onSuccess()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IllegalStateException) {
+            Log.e("Auth", "Firebase not initialized during sign-in", e)
+            onError(FIREBASE_MISSING_MSG)
         } catch (e: Exception) {
             Log.e("Auth", "Email sign-in failed", e)
             onError(friendlyFirebaseErrorFr(e))
@@ -214,8 +273,13 @@ fun sendPasswordResetEmail(
     email: String,
     scope: CoroutineScope,
     onSuccess: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    context: Context? = null
 ) {
+    if (context != null && !isFirebaseAvailable(context)) {
+        onError(FIREBASE_MISSING_MSG)
+        return
+    }
     val cleanEmail = email.trim()
     scope.launch {
         try {
@@ -223,6 +287,9 @@ fun sendPasswordResetEmail(
             onSuccess()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IllegalStateException) {
+            Log.e("Auth", "Firebase not initialized during password reset", e)
+            onError(FIREBASE_MISSING_MSG)
         } catch (e: Exception) {
             Log.e("Auth", "Password reset failed", e)
             onError(friendlyFirebaseErrorFr(e))
@@ -234,7 +301,7 @@ fun sendPasswordResetEmail(
  * Safely clears Credential Manager state and signs out inside NonCancellable.
  */
 suspend fun performSignOut(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     beforeSignOut: suspend () -> Unit = {}
 ) {
     withContext(NonCancellable) {
@@ -244,11 +311,11 @@ suspend fun performSignOut(
             Log.w("Auth", "Cleanup before sign-out warning: ${e.message}")
         }
         try {
-            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            credentialManager?.clearCredentialState(ClearCredentialStateRequest())
         } catch (e: Exception) {
             Log.w("Auth", "Failed to clear credential state: ${e.message}")
         } finally {
-            Firebase.auth.signOut()
+            runCatching { Firebase.auth.signOut() }
         }
     }
 }

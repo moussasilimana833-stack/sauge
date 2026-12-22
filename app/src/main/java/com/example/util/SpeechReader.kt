@@ -52,37 +52,41 @@ class SpeechReader(context: Context) {
     private var tts: TextToSpeech? = null
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts ?: return@TextToSpeech
-                val frResult = engine.setLanguage(Locale.FRENCH)
-                if (frResult == TextToSpeech.LANG_MISSING_DATA || frResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine.setLanguage(Locale.getDefault())
-                }
-                engine.setSpeechRate(0.92f)
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        mainHandler.post { isSpeaking = true }
-                    }
+        tts = runCatching {
+            TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching {
+                        val engine = tts ?: return@runCatching
+                        val frResult = engine.setLanguage(Locale.FRENCH)
+                        if (frResult == TextToSpeech.LANG_MISSING_DATA || frResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            engine.setLanguage(Locale.getDefault())
+                        }
+                        engine.setSpeechRate(0.92f)
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                mainHandler.post { isSpeaking = true }
+                            }
 
-                    override fun onDone(utteranceId: String?) {
-                        mainHandler.post { isSpeaking = false }
-                    }
+                            override fun onDone(utteranceId: String?) {
+                                mainHandler.post { isSpeaking = false }
+                            }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        mainHandler.post { isSpeaking = false }
-                    }
-                })
-                mainHandler.post {
-                    ready = true
-                    pendingText?.let { text ->
-                        pendingText = null
-                        speak(text)
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                mainHandler.post { isSpeaking = false }
+                            }
+                        })
+                        mainHandler.post {
+                            ready = true
+                            pendingText?.let { text ->
+                                pendingText = null
+                                speak(text)
+                            }
+                        }
                     }
                 }
             }
-        }
+        }.getOrNull()
     }
 
     fun speak(text: String) {
@@ -93,21 +97,28 @@ class SpeechReader(context: Context) {
             isSpeaking = true
             return
         }
-        val engine = tts ?: return
-        engine.stop()
-        isSpeaking = true
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        val engine = tts ?: run {
+            isSpeaking = false
+            return
+        }
+        runCatching {
+            engine.stop()
+            isSpeaking = true
+            engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        }.onFailure {
+            isSpeaking = false
+        }
     }
 
     fun stop() {
         pendingText = null
         isSpeaking = false
-        tts?.stop()
+        runCatching { tts?.stop() }
     }
 
     fun shutdown() {
         stop()
-        tts?.shutdown()
+        runCatching { tts?.shutdown() }
         tts = null
     }
 }
