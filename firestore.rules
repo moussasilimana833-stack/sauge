@@ -1,0 +1,162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+        data.firstName is string && data.firstName.size() <= 80 &&
+        data.lastName is string && data.lastName.size() <= 80 &&
+        data.email is string && data.email.size() <= 200 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMedication(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.dosage is string && data.dosage.size() <= 80 &&
+        data.form in ['TABLET', 'SYRUP', 'DROPS', 'INJECTION'] &&
+        data.quantity is string && data.quantity.size() >= 1 && data.quantity.size() <= 30 &&
+        data.frequencyType in ['DAILY', 'WEEKLY_DAYS', 'INTERVAL_DAYS'] &&
+        data.daysOfWeekCsv is string && data.daysOfWeekCsv.size() <= 30 &&
+        data.intervalDays is int && data.intervalDays >= 1 && data.intervalDays <= 365 &&
+        data.startDateIso is string && data.startDateIso.size() == 10 &&
+        data.durationType in ['CONTINUOUS', 'DAYS_COUNT', 'END_DATE'] &&
+        (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650)) &&
+        (!('endDateIso' in data) || (data.endDateIso is string && data.endDateIso.size() == 10)) &&
+        data.mealInstruction in ['NONE', 'BEFORE_MEAL', 'WITH_MEAL', 'AFTER_MEAL'] &&
+        data.active is bool &&
+        data.scheduleTimes is list && data.scheduleTimes.size() <= 24 &&
+        (data.scheduleTimes.size() == 0 || data.scheduleTimes[0] is string) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIntakeLog(data, userId) {
+      return data.userId == userId &&
+        data.medicationSyncId is string && isValidId(data.medicationSyncId) &&
+        data.scheduledDateIso is string && data.scheduledDateIso.size() == 10 &&
+        data.scheduleTime is string && data.scheduleTime.size() == 5 &&
+        data.status in ['TAKEN', 'SKIPPED', 'MISSED', 'PENDING'] &&
+        data.actionTimestampMs is int && data.actionTimestampMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // 1. User Profile (PII strictly isolated to owner; passwords are NEVER stored here)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'firstName', 'lastName', 'email', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'firstName', 'lastName', 'email', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 2. Medications & Schedule Times
+      match /medications/{medicationId} {
+        allow get: if isOwner(userId) && isValidId(medicationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(medicationId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'dosage', 'form', 'quantity',
+            'frequencyType', 'daysOfWeekCsv', 'intervalDays',
+            'startDateIso', 'durationType', 'mealInstruction',
+            'active', 'scheduleTimes', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'dosage', 'form', 'quantity',
+            'frequencyType', 'daysOfWeekCsv', 'intervalDays',
+            'startDateIso', 'durationType', 'durationDays', 'endDateIso',
+            'mealInstruction', 'active', 'scheduleTimes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidMedication(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(medicationId) &&
+          isValidMedication(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'dosage', 'form', 'quantity',
+            'frequencyType', 'daysOfWeekCsv', 'intervalDays',
+            'startDateIso', 'durationType', 'durationDays', 'endDateIso',
+            'mealInstruction', 'active', 'scheduleTimes', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(medicationId);
+      }
+
+      // 3. Intake Logs (Adherence History)
+      match /intake_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(logId) &&
+          incoming().keys().hasAll([
+            'userId', 'medicationSyncId', 'scheduledDateIso', 'scheduleTime',
+            'status', 'actionTimestampMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'medicationSyncId', 'scheduledDateIso', 'scheduleTime',
+            'status', 'actionTimestampMs', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidIntakeLog(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(logId) &&
+          isValidIntakeLog(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().medicationSyncId == existing().medicationSyncId &&
+          incoming().scheduledDateIso == existing().scheduledDateIso &&
+          incoming().scheduleTime == existing().scheduleTime &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actionTimestampMs', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}

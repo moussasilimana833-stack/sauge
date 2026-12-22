@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Sauge</string>
+    <string name="notif_channel_sv_name">Rappels (son et vibration)</string>
+    <string name="notif_channel_s_name">Rappels (son seul)</string>
+    <string name="notif_channel_v_name">Rappels (vibration seule)</string>
+    <string name="notif_channel_silent_name">Rappels (silencieux)</string>
+    <string name="notif_channel_desc">Notifications programmées pour la prise de vos médicaments.</string>
+    <string name="notif_action_taken">J\'ai pris</string>
+    <string name="notif_action_snooze">Reporter de %1$d min</string>
+    <string name="notif_action_skip">Je ne le prends pas</string>
+    <string name="notif_channel_group_name">Rappels groupés</string>
+</resources>

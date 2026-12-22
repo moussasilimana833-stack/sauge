@@ -1,0 +1,73 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile of an authenticated Sauge user. Passwords are never stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching request.auth.uid" },
+        "firstName": { "type": "string", "description": "User first name (0-80 chars)" },
+        "lastName": { "type": "string", "description": "User last name (0-80 chars)" },
+        "email": { "type": "string", "description": "User email address (0-200 chars)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "firstName", "lastName", "email", "createdAt", "updatedAt"]
+    },
+    "Medication": {
+      "title": "Medication",
+      "description": "Medication treatment and its scheduled daily intake times scoped under users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID matching request.auth.uid" },
+        "name": { "type": "string", "description": "Medication name (1-120 chars)" },
+        "dosage": { "type": "string", "description": "Optional dosage string (0-80 chars)" },
+        "form": { "type": "string", "enum": ["TABLET", "SYRUP", "DROPS", "INJECTION"] },
+        "quantity": { "type": "string", "description": "Dose quantity (1-30 chars)" },
+        "frequencyType": { "type": "string", "enum": ["DAILY", "WEEKLY_DAYS", "INTERVAL_DAYS"] },
+        "daysOfWeekCsv": { "type": "string", "description": "Comma-separated ISO day indices 1..7" },
+        "intervalDays": { "type": "integer", "description": "Interval in days (1..365)" },
+        "startDateIso": { "type": "string", "description": "Start date YYYY-MM-DD" },
+        "durationType": { "type": "string", "enum": ["CONTINUOUS", "DAYS_COUNT", "END_DATE"] },
+        "durationDays": { "type": "integer", "description": "Optional duration in days (1..3650)" },
+        "endDateIso": { "type": "string", "description": "Optional end date YYYY-MM-DD" },
+        "mealInstruction": { "type": "string", "enum": ["NONE", "BEFORE_MEAL", "WITH_MEAL", "AFTER_MEAL"] },
+        "active": { "type": "boolean", "description": "Whether the medication treatment is active" },
+        "scheduleTimes": { "type": "array", "description": "Up to 24 HH:mm schedule times" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "dosage", "form", "quantity", "frequencyType", "daysOfWeekCsv", "intervalDays", "startDateIso", "durationType", "mealInstruction", "active", "scheduleTimes", "createdAt", "updatedAt"]
+    },
+    "IntakeLog": {
+      "title": "IntakeLog",
+      "description": "Recorded status (TAKEN, SKIPPED, MISSED, PENDING) for a scheduled medication dose.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID matching request.auth.uid" },
+        "medicationSyncId": { "type": "string", "description": "Parent medication syncId" },
+        "scheduledDateIso": { "type": "string", "description": "Planned date YYYY-MM-DD" },
+        "scheduleTime": { "type": "string", "description": "Planned time HH:mm" },
+        "status": { "type": "string", "enum": ["TAKEN", "SKIPPED", "MISSED", "PENDING"] },
+        "actionTimestampMs": { "type": "integer", "description": "Epoch milliseconds when status was recorded" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "medicationSyncId", "scheduledDateIso", "scheduleTime", "status", "actionTimestampMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile isolated to its owner"
+    },
+    "/users/{userId}/medications/{medicationId}": {
+      "schema": { "$ref": "#/entities/Medication" },
+      "description": "Owner-scoped medication definitions and daily schedule times"
+    },
+    "/users/{userId}/intake_logs/{logId}": {
+      "schema": { "$ref": "#/entities/IntakeLog" },
+      "description": "Owner-scoped medication intake history logs"
+    }
+  }
+}

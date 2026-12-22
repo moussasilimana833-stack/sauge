@@ -1,0 +1,6 @@
+{
+  "name": "Sauge",
+  "description": "Rappel de prise de médicaments simple, apaisant et 100 % hors ligne.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
