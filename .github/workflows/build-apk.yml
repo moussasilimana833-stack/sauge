@@ -43,38 +43,57 @@ jobs:
         run: |
           if [ -s app/google-services.json ]; then
             echo "app/google-services.json trouvé dans le dépôt."
-            echo "HAS_FIREBASE=true" >> "$GITHUB_ENV"
           elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             echo "app/google-services.json restauré depuis le secret GitHub GOOGLE_SERVICES_JSON."
-            echo "HAS_FIREBASE=true" >> "$GITHUB_ENV"
           else
-            echo "::warning::app/google-services.json manquant. Ajoutez le secret GitHub GOOGLE_SERVICES_JSON pour activer Firebase (e-mail/mot de passe, Google et Firestore) dans l'APK."
-            echo "HAS_FIREBASE=false" >> "$GITHUB_ENV"
+            echo "::error::app/google-services.json est manquant. Sans ce fichier, la connexion et Firestore ne peuvent pas fonctionner dans l'APK. Poussez app/google-services.json dans le dépôt ou ajoutez le secret GitHub GOOGLE_SERVICES_JSON (Settings → Secrets and variables → Actions)."
+            exit 1
           fi
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id", "")
+          if not project_id or "remixed-project-id" in project_id:
+              print("::error::app/google-services.json invalide ou placeholder :", project_id)
+              sys.exit(1)
+          print("Firebase project_id vérifié :", project_id)
+          PY
 
-      - name: Préparer debug.keystore
+      - name: Préparer et vérifier debug.keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -s debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "debug.keystore restauré depuis debug.keystore.base64 (empreinte Firebase conservée)."
+            echo "debug.keystore restauré depuis debug.keystore.base64."
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
-            echo "debug.keystore restauré depuis le secret GitHub DEBUG_KEYSTORE_BASE64 (empreinte Firebase conservée)."
+            echo "debug.keystore restauré depuis le secret GitHub DEBUG_KEYSTORE_BASE64."
           elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            echo "debug.keystore généré temporairement."
+            echo "::error::debug.keystore.base64 (et le secret DEBUG_KEYSTORE_BASE64) sont absents. Sans la même clé de signature, Google Sign-In échouera sur téléphone (erreur SHA-1). Poussez debug.keystore.base64 ou ajoutez le secret DEBUG_KEYSTORE_BASE64."
+            exit 1
           fi
+          ACTUAL_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/ {gsub(":", "", $2); print tolower($2)}')
+          export ACTUAL_SHA1
+          python3 - <<'PY'
+          import json, os, sys
+          actual = os.environ.get("ACTUAL_SHA1", "").strip().lower()
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          hashes = []
+          for c in data.get("client", []):
+              for oc in c.get("oauth_client", []):
+                  h = oc.get("android_info", {}).get("certificate_hash", "").strip().lower()
+                  if h:
+                      hashes.append(h)
+          print("SHA-1 keystore :", actual)
+          print("SHA-1 google-services.json :", hashes)
+          if hashes and actual not in hashes:
+              print("::error::L'empreinte SHA-1 de debug.keystore ne correspond pas à app/google-services.json. Vérifiez debug.keystore.base64.")
+              sys.exit(1)
+          PY
 
       - name: Vérifier .env
         run: |
@@ -97,9 +116,5 @@ jobs:
 
       - name: Résumé
         run: |
-          echo "### APK généré avec succès !" >> "$GITHUB_STEP_SUMMARY"
+          echo "### APK généré avec succès (Firebase & SHA-1 vérifiés) !" >> "$GITHUB_STEP_SUMMARY"
           echo "Téléchargez l'artefact **Sauge-debug-apk** en bas de cette page, décompressez le ZIP sur votre téléphone, puis ouvrez \`app-debug.apk\` pour l'installer." >> "$GITHUB_STEP_SUMMARY"
-          if [ "$HAS_FIREBASE" = "false" ]; then
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "> **Attention Firebase** : \`app/google-services.json\` était absent. Pour activer la connexion (e-mail/mot de passe + Google) et Firestore dans l'APK, ajoutez le secret GitHub **\`GOOGLE_SERVICES_JSON\`** dans *Settings → Secrets and variables → Actions* puis relancez le workflow." >> "$GITHUB_STEP_SUMMARY"
-          fi

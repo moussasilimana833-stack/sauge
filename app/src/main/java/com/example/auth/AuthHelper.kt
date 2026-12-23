@@ -43,9 +43,10 @@ fun isFirebaseAvailable(context: Context): Boolean {
 }
 
 internal fun resolveDefaultWebClientId(context: Context): String? {
+    val appCtx = context.applicationContext
     return try {
-        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+        val resId = appCtx.resources.getIdentifier("default_web_client_id", "string", appCtx.packageName)
+        if (resId != 0) appCtx.getString(resId).takeIf { it.isNotBlank() } else null
     } catch (_: Exception) {
         null
     }
@@ -126,7 +127,7 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     if (!isFirebaseAvailable(context)) {
         onAuthError(FIREBASE_MISSING_MSG)
@@ -153,8 +154,13 @@ fun onGoogleSignInClicked(
     scope.launch {
         try {
             val cred = manager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            val token = when {
+                cred is GoogleIdTokenCredential -> cred.idToken
+                cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL ->
+                    GoogleIdTokenCredential.createFrom(cred.data).idToken
+                else -> null
+            }
+            if (!token.isNullOrBlank()) {
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
@@ -162,7 +168,19 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val raw = e.message.orEmpty()
+            val isConfigOrBlocked = raw.contains("developer", ignoreCase = true) ||
+                raw.contains("10:", ignoreCase = true) ||
+                raw.contains("16:", ignoreCase = true) ||
+                raw.contains("28436", ignoreCase = true) ||
+                raw.contains("blocked", ignoreCase = true) ||
+                raw.contains("config", ignoreCase = true)
+            val hint = if (isConfigOrBlocked) {
+                "Connexion Google refusée par Google Play Services ($raw). Vérifiez l'empreinte SHA-1 de l'APK ou utilisez la connexion par e-mail."
+            } else {
+                "Connexion Google annulée. Réessayez ou utilisez votre e-mail."
+            }
+            onAuthCancelled(hint)
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google account available: ${e.message}", e)
             onAuthError("Aucun compte Google trouvé sur ce téléphone. Ajoutez un compte Google ou créez un compte avec votre e-mail.")
@@ -174,7 +192,8 @@ fun onGoogleSignInClicked(
             onAuthError("La connexion Google n'est pas prise en charge sur cet appareil. Utilisez votre e-mail.")
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Credential Manager error: ${e.type} - ${e.message}", e)
-            onAuthError("Impossible d'ouvrir la connexion Google. Vérifiez votre compte Google et internet.")
+            val shortType = e.type.substringAfterLast('.').ifBlank { "erreur" }
+            onAuthError("Impossible d'ouvrir la connexion Google ($shortType). Vérifiez votre compte Google et internet.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseException) {

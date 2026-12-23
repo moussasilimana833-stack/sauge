@@ -673,8 +673,15 @@ fun AuthScreen(
                                         onAuthFailed()
                                     },
                                     scope = scope,
-                                    onAuthCancelled = {
+                                    onAuthCancelled = { hint ->
                                         isGoogleLoading = false
+                                        if (!hint.isNullOrBlank()) {
+                                            if (hint.contains("refusée", ignoreCase = true)) {
+                                                errorMessage = hint
+                                            } else {
+                                                infoMessage = hint
+                                            }
+                                        }
                                         onAuthFailed()
                                     }
                                 )

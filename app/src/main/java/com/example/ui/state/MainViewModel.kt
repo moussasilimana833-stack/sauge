@@ -29,6 +29,7 @@ import com.example.data.model.formatTimeMillisFr
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -664,22 +665,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            val cleanFirst = firstName.trim()
+            val cleanLast = lastName.trim()
+            val fullInputName = listOf(cleanFirst, cleanLast).filter { it.isNotBlank() }.joinToString(" ")
+            if (user.displayName.isNullOrBlank() && fullInputName.isNotBlank()) {
+                runCatching {
+                    val profileUpdates = userProfileChangeRequest {
+                        displayName = fullInputName
+                    }
+                    user.updateProfile(profileUpdates).await()
+                }
+            }
             val existingProfile = repo.getUserProfileOnce(uid).getOrNull()
             val email = user.email.orEmpty()
             val displayParts = user.displayName.orEmpty().trim().split(" ", limit = 2)
             val fallbackFirst = displayParts.getOrNull(0).orEmpty()
             val fallbackLast = displayParts.getOrNull(1).orEmpty()
 
-            val profileResult = if (isSignUp && (firstName.isNotBlank() || lastName.isNotBlank())) {
+            val profileResult = if (isSignUp && (cleanFirst.isNotBlank() || cleanLast.isNotBlank())) {
                 repo.upsertUserProfile(
-                    firstName = firstName.ifBlank { fallbackFirst },
-                    lastName = lastName.ifBlank { fallbackLast },
+                    firstName = cleanFirst.ifBlank { fallbackFirst },
+                    lastName = cleanLast.ifBlank { fallbackLast },
                     email = email
                 )
             } else if (existingProfile == null) {
                 repo.upsertUserProfile(
-                    firstName = fallbackFirst,
-                    lastName = fallbackLast,
+                    firstName = cleanFirst.ifBlank { fallbackFirst },
+                    lastName = cleanLast.ifBlank { fallbackLast },
                     email = email
                 )
             } else {
